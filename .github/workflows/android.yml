@@ -1,11 +1,12 @@
 
 name: Build To My Love Poem APK
+
 on:
   workflow_dispatch:
   push:
     paths:
       - '**.zip'
-      - '.github/workflows/build.yml'
+      - '.github/workflows/**'
 
 permissions:
   contents: read
@@ -15,41 +16,54 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Find and extract ZIP
+      - name: Find Android Project ZIP
         shell: bash
         run: |
           set -e
 
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
+          ZIP_FILE=""
+
+          while IFS= read -r file; do
+            if unzip -Z1 "$file" | grep -Eq '(^|/)(settings\.gradle|settings\.gradle\.kts)$'; then
+              ZIP_FILE="$file"
+              break
+            fi
+          done < <(find . -maxdepth 1 -type f -iname '*.zip' | sort)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "No ZIP file found!"
+            echo "ERROR: Android project ZIP not found!"
+            echo "ZIP files available:"
+            find . -maxdepth 1 -type f -iname '*.zip'
             exit 1
           fi
 
-          echo "Using ZIP: $ZIP_FILE"
+          echo "Selected project ZIP: $ZIP_FILE"
 
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
           GRADLE_FILE=$(find extracted -type f \( \
-            -name settings.gradle -o \
-            -name settings.gradle.kts \
+            -name settings.gradle \
+            -o -name settings.gradle.kts \
           \) | head -n 1)
 
           if [ -z "$GRADLE_FILE" ]; then
-            echo "Android Gradle project not found!"
+            echo "ERROR: Gradle settings file not found!"
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$GRADLE_FILE")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            echo "gradlew not found in project ZIP!"
+          echo "Android project: $PROJECT_DIR"
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: Android app module not found!"
             exit 1
           fi
 
@@ -59,14 +73,26 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Build APK
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          set -e
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
